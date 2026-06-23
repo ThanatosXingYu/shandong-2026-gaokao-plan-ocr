@@ -1,0 +1,35 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.venv*/
+vendor/
+
+# Source files kept outside git by default.
+填报志愿指南.pdf
+参考.xlsx
+
+# Heavy or reproducible OCR caches.
+ocr_out/
+ocr_out_pdf_only/images/
+ocr_out_pdf_only/cols_images/
+ocr_out_pdf_only/cols_json/
+ocr_out_pdf_only/cols_tsv/
+ocr_out_pdf_only/footer_json/
+ocr_out_pdf_only/footers/
+ocr_out_pdf_only/school_count_images/
+ocr_out_pdf_only/school_count_json/
+ocr_out_pdf_only/*.png
+ocr_out_pdf_only/test_*.xlsx
+
+# Local scratch images generated during manual checks.
+*.png
+check_*.png
+sample_*.png
+scan_*.png
+page_*.png
+
+# Intermediate workbooks from earlier experiments.
+填报志愿指南_夏季高考_PDF解析_候选_未校验.xlsx
+填报志愿指南_夏季高考_全部解析数据.xlsx
+填报志愿指南_夏季高考_参考合并_491-608.xlsx
