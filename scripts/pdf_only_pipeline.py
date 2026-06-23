@@ -13,7 +13,8 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "vendor"))
 
 import cv2  # type: ignore
 import fitz  # type: ignore
@@ -26,10 +27,12 @@ from PIL import Image  # type: ignore
 import ocr_pipeline as op
 
 
-ROOT = Path(__file__).resolve().parents[1]
-PDF_PATH = ROOT / "填报志愿指南.pdf"
-REF_PATH = ROOT / "参考.xlsx"
-OUT_DIR = ROOT / "ocr_out_pdf_only"
+DEFAULT_OUT_DIR = ROOT / "ocr_out_pdf_only"
+DEFAULT_OUTPUT_XLSX = ROOT / "outputs" / "parsed_plan.xlsx"
+DEFAULT_OCR_HELPER = ROOT / "scripts" / "vision_ocr_safe.swift"
+
+REF_PATH: Path | None = None
+OUT_DIR = DEFAULT_OUT_DIR
 IMG_DIR = OUT_DIR / "images"
 COL_IMG_DIR = OUT_DIR / "cols_images"
 COL_JSON_DIR = OUT_DIR / "cols_json"
@@ -41,7 +44,7 @@ SCHOOL_COUNT_IMG_DIR = OUT_DIR / "school_count_images"
 DIGIT_MODEL_PATH = OUT_DIR / "school_count_digit_model.npz"
 ROWS_JSON = OUT_DIR / "rows_pdf_only.json"
 VALIDATION_JSON = OUT_DIR / "validation_pdf_only.json"
-OUTPUT_XLSX = ROOT / "填报志愿指南_夏季高考_PDF解析.xlsx"
+OUTPUT_XLSX = DEFAULT_OUTPUT_XLSX
 
 COLS = op.COLS
 BUSINESS_COLS = op.BUSINESS_COLS
@@ -67,6 +70,28 @@ SUBJECT_RE = re.compile(
 FEE_RE = re.compile(r"^(待定|免费|\d{4,7})$")
 CACHE_VERSION = "pdf-only-v4-crop-625-585"
 SCHOOL_COUNT_CACHE_VERSION = "school-count-v3-rightmost-clean-cluster-x60"
+
+
+def configure_paths(output_dir: Path, reference: Path | None, output: Path, ocr_helper: Path) -> None:
+    global REF_PATH, OUT_DIR, IMG_DIR, COL_IMG_DIR, COL_JSON_DIR, COL_TSV_DIR
+    global FOOTER_IMG_DIR, FOOTER_JSON_DIR, SCHOOL_COUNT_DIR, SCHOOL_COUNT_IMG_DIR
+    global DIGIT_MODEL_PATH, ROWS_JSON, VALIDATION_JSON, OUTPUT_XLSX
+
+    REF_PATH = reference
+    OUT_DIR = output_dir
+    IMG_DIR = OUT_DIR / "images"
+    COL_IMG_DIR = OUT_DIR / "cols_images"
+    COL_JSON_DIR = OUT_DIR / "cols_json"
+    COL_TSV_DIR = OUT_DIR / "cols_tsv"
+    FOOTER_IMG_DIR = OUT_DIR / "footers"
+    FOOTER_JSON_DIR = OUT_DIR / "footer_json"
+    SCHOOL_COUNT_DIR = OUT_DIR / "school_count_json"
+    SCHOOL_COUNT_IMG_DIR = OUT_DIR / "school_count_images"
+    DIGIT_MODEL_PATH = OUT_DIR / "school_count_digit_model.npz"
+    ROWS_JSON = OUT_DIR / "rows_pdf_only.json"
+    VALIDATION_JSON = OUT_DIR / "validation_pdf_only.json"
+    OUTPUT_XLSX = output
+    op.OCR_SWIFT = ocr_helper
 
 
 def ensure_dirs() -> None:
@@ -1871,30 +1896,53 @@ def copy_cell_style(src, dst) -> None:
     dst.number_format = src.number_format
 
 
+def display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        return path.name
+
+
 def write_workbook(rows: list[dict[str, Any]], output: Path) -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
-    style_wb = load_workbook(REF_PATH)
-    style_ws = style_wb[style_wb.sheetnames[0]]
-    for col_letter, dim in style_ws.column_dimensions.items():
-        ws.column_dimensions[col_letter].width = dim.width
-    ws.freeze_panes = style_ws.freeze_panes
+    style_ws = None
+    if REF_PATH is not None and REF_PATH.exists():
+        style_wb = load_workbook(REF_PATH)
+        style_ws = style_wb[style_wb.sheetnames[0]]
+        for col_letter, dim in style_ws.column_dimensions.items():
+            ws.column_dimensions[col_letter].width = dim.width
+        ws.freeze_panes = style_ws.freeze_panes
+    else:
+        widths = [14, 18, 12, 28, 10, 42, 16, 8, 10, 24, 12, 70, 18, 18, 18, 10, 10, 10, 10]
+        for col_idx, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+        ws.freeze_panes = "A2"
 
     for col_idx, title in enumerate(COLS, start=1):
         cell = ws.cell(1, col_idx, title)
-        copy_cell_style(style_ws.cell(1, col_idx), cell)
-    style_row = 2 if style_ws.max_row >= 2 else 1
+        if style_ws is not None:
+            copy_cell_style(style_ws.cell(1, col_idx), cell)
+        else:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1F4E78")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    style_row = 2 if style_ws is not None and style_ws.max_row >= 2 else 1
     for row_idx, row in enumerate(rows, start=2):
         for col_idx, title in enumerate(COLS, start=1):
             cell = ws.cell(row_idx, col_idx, row.get(title, ""))
-            copy_cell_style(style_ws.cell(style_row, col_idx), cell)
+            if style_ws is not None:
+                copy_cell_style(style_ws.cell(style_row, col_idx), cell)
+            else:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
     ws.auto_filter.ref = f"A1:{get_column_letter(len(COLS))}{ws.max_row}"
+    output.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output)
 
 
 def load_reference_checks() -> dict[str, Any]:
-    if not REF_PATH.exists():
+    if REF_PATH is None or not REF_PATH.exists():
         return {}
     wb = load_workbook(REF_PATH, read_only=True, data_only=True)
     ws = wb[wb.sheetnames[0]]
@@ -1909,7 +1957,7 @@ def load_reference_checks() -> dict[str, Any]:
     return {"reference_page_counts": dict(page_counts), "reference_total_rows": sum(page_counts.values())}
 
 
-def validate_rows(rows: list[dict[str, Any]], page_map: dict[int, int | None], parse_stats: dict[str, Any]) -> dict[str, Any]:
+def validate_rows(rows: list[dict[str, Any]], page_map: dict[int, int | None], parse_stats: dict[str, Any], output: Path) -> dict[str, Any]:
     page_counts = Counter(int(r["页索引"]) for r in rows if str(r.get("页索引", "")).isdigit())
     issues: list[dict[str, Any]] = []
     for idx, row in enumerate(rows, start=2):
@@ -1924,7 +1972,7 @@ def validate_rows(rows: list[dict[str, Any]], page_map: dict[int, int | None], p
         if major and str(row.get("学制") or "") and not re.fullmatch(r"\d", str(row.get("学制"))):
             issues.append({"row": idx, "type": "bad_years", "value": row.get("学制")})
     payload: dict[str, Any] = {
-        "output": str(OUTPUT_XLSX),
+        "output": display_path(output),
         "total_rows": len(rows),
         "page_count_min": min(page_counts) if page_counts else None,
         "page_count_max": max(page_counts) if page_counts else None,
@@ -1947,20 +1995,28 @@ def validate_rows(rows: list[dict[str, Any]], page_map: dict[int, int | None], p
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="PDF-only OCR parser for 2026 Shandong summer gaokao plan.")
-    ap.add_argument("--pdf", default=str(PDF_PATH))
+    ap = argparse.ArgumentParser(description="PDF-only OCR parser for Shandong gaokao admission-plan PDFs.")
+    ap.add_argument("--pdf", type=Path, required=True, help="Input admission-plan PDF path.")
     ap.add_argument("--start-page", type=int, default=18)
     ap.add_argument("--end-page", type=int, default=608)
     ap.add_argument("--scale", type=float, default=3.0)
+    ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUT_DIR, help="Directory for OCR caches, row JSON, and validation JSON.")
+    ap.add_argument("--reference", type=Path, default=None, help="Optional xlsx used only for style copying and aggregate checks.")
+    ap.add_argument("--ocr-helper", type=Path, default=DEFAULT_OCR_HELPER, help="Swift Vision OCR helper path.")
     ap.add_argument("--reuse-ocr", action="store_true", help="Reuse existing PDF-only OCR cache.")
     ap.add_argument("--tail-ocr", action="store_true", help="Run extra OCR on right-side numeric columns for count/fee backfill.")
     ap.add_argument("--code-ocr", action="store_true", help="Run extra OCR on the code column to split rows when the main OCR misses a major code.")
     ap.add_argument("--precache-only", action="store_true", help="Only build column/code OCR cache for the requested page range.")
-    ap.add_argument("--output", default=str(OUTPUT_XLSX))
+    ap.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_XLSX, help="Output xlsx path.")
     args = ap.parse_args()
 
+    configure_paths(args.output_dir, args.reference, args.output, args.ocr_helper)
     ensure_dirs()
-    doc = fitz.open(args.pdf)
+    if not args.pdf.exists():
+        raise FileNotFoundError(args.pdf)
+    if not args.ocr_helper.exists():
+        raise FileNotFoundError(f"missing OCR helper: {args.ocr_helper}")
+    doc = fitz.open(str(args.pdf))
     if args.start_page < 1 or args.end_page > len(doc) or args.end_page < args.start_page:
         raise ValueError(f"invalid page range {args.start_page}-{args.end_page}; PDF has {len(doc)} pages")
 
@@ -1993,10 +2049,10 @@ def main() -> int:
         use_code_ocr=args.code_ocr,
     )
     ROWS_JSON.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    validation = validate_rows(rows, page_map, parse_stats)
+    validation = validate_rows(rows, page_map, parse_stats, args.output)
     VALIDATION_JSON.write_text(json.dumps(validation, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_workbook(rows, Path(args.output))
-    print(json.dumps({"output": str(args.output), "rows": len(rows), "issues": validation["issues_count"]}, ensure_ascii=False))
+    write_workbook(rows, args.output)
+    print(json.dumps({"output": display_path(args.output), "rows": len(rows), "issues": validation["issues_count"]}, ensure_ascii=False))
     return 0
 
 

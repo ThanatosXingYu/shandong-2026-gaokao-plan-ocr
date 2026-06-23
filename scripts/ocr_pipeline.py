@@ -14,7 +14,8 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "vendor"))
 
 import fitz  # type: ignore
 from openpyxl import Workbook, load_workbook
@@ -22,11 +23,10 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 
-ROOT = Path(__file__).resolve().parents[1]
-PDF_PATH = ROOT / "填报志愿指南.pdf"
-REF_PATH = ROOT / "参考.xlsx"
-OCR_SWIFT = ROOT / "scripts" / "vision_ocr_safe.swift"
-OUT_DIR = ROOT / "ocr_out"
+DEFAULT_OCR_HELPER = ROOT / "scripts" / "vision_ocr_safe.swift"
+DEFAULT_OUT_DIR = ROOT / "ocr_out"
+OCR_SWIFT = DEFAULT_OCR_HELPER
+OUT_DIR = DEFAULT_OUT_DIR
 RAW_DIR = OUT_DIR / "raw"
 IMG_DIR = OUT_DIR / "images"
 PAGE_JSON_DIR = OUT_DIR / "pages_json"
@@ -73,6 +73,21 @@ SECTION_HINT_RE = re.compile(r"(提前批|本科提前批|艺术类|普通类|�
 PROVINCES_RE = re.compile(
     r"(北京|天津|河北|山西|内蒙古|辽宁|吉林|黑龙江|上海|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|广西|海南|重庆|四川|贵州|云南|西藏|陕西|甘肃|青海|宁夏|新疆|香港|澳门|台湾)"
 )
+
+
+def configure_paths(output_dir: Path, ocr_helper: Path) -> None:
+    global OCR_SWIFT, OUT_DIR, RAW_DIR, IMG_DIR, PAGE_JSON_DIR, PAGE_TSV_DIR
+    global COL_JSON_DIR, COL_TSV_DIR, COL_IMG_DIR
+
+    OCR_SWIFT = ocr_helper
+    OUT_DIR = output_dir
+    RAW_DIR = OUT_DIR / "raw"
+    IMG_DIR = OUT_DIR / "images"
+    PAGE_JSON_DIR = OUT_DIR / "pages_json"
+    PAGE_TSV_DIR = OUT_DIR / "pages_tsv"
+    COL_JSON_DIR = OUT_DIR / "cols_json"
+    COL_TSV_DIR = OUT_DIR / "cols_tsv"
+    COL_IMG_DIR = OUT_DIR / "cols_images"
 
 
 @dataclass
@@ -700,7 +715,28 @@ def align_with_reference(rows: list[dict[str, Any]], ref_path: Path) -> tuple[li
     return out, {"matched": matched, "unmatched": len(rows) - matched}
 
 
-def copy_reference_style(src_path: Path, dst_path: Path, rows: list[dict[str, Any]]) -> None:
+def copy_reference_style(src_path: Path | None, dst_path: Path, rows: list[dict[str, Any]]) -> None:
+    if src_path is None or not src_path.exists():
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Sheet1"
+        widths = [14, 18, 12, 28, 10, 42, 16, 8, 10, 24, 12, 70, 18, 18, 18, 10, 10, 10, 10]
+        for col_idx, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+        ws.freeze_panes = "A2"
+        for col_idx, title in enumerate(COLS, start=1):
+            cell = ws.cell(1, col_idx, title)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1F4E78")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for row_idx, row in enumerate(rows, start=2):
+            for col_idx, title in enumerate(COLS, start=1):
+                ws.cell(row_idx, col_idx, row.get(title, "")).alignment = Alignment(vertical="top", wrap_text=True)
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(COLS))}{ws.max_row}"
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        wb.save(dst_path)
+        return
+
     ref_wb = load_workbook(src_path)
     ref_ws = ref_wb[ref_wb.sheetnames[0]]
 
@@ -729,6 +765,7 @@ def copy_reference_style(src_path: Path, dst_path: Path, rows: list[dict[str, An
 
     # Basic formatting for readability.
     ws.auto_filter.ref = f"A1:{get_column_letter(len(COLS))}{ws.max_row}"
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(dst_path)
 
 
@@ -1003,22 +1040,26 @@ def split_embedded_major_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Render PDF pages, OCR them, and write a new xlsx.")
-    ap.add_argument("--pdf", default=str(PDF_PATH))
-    ap.add_argument("--reference", default=str(REF_PATH))
+    ap.add_argument("--pdf", type=Path, required=True, help="Input admission-plan PDF path.")
+    ap.add_argument("--reference", type=Path, default=None, help="Optional xlsx used only for style copying and reference alignment.")
     ap.add_argument("--start-page", type=int, default=DEFAULT_START_PAGE)
     ap.add_argument("--end-page", type=int, default=DEFAULT_END_PAGE)
     ap.add_argument("--scale", type=float, default=1.75)
+    ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUT_DIR, help="Directory for OCR caches, row JSON, and validation JSON.")
+    ap.add_argument("--ocr-helper", type=Path, default=DEFAULT_OCR_HELPER, help="Swift Vision OCR helper path.")
     ap.add_argument("--no-reference-align", action="store_true", help="Skip reference-based field alignment.")
     ap.add_argument("--reocr", action="store_true", help="Ignore cached OCR artifacts.")
     ap.add_argument("--append-reference", action="store_true", help="Append parsed rows to the reference workbook instead of creating an OCR-only workbook.")
-    ap.add_argument("--output", default=str(OUT_DIR / "填报志愿指南_445_562_ocr.xlsx"))
+    ap.add_argument("--output", type=Path, default=DEFAULT_OUT_DIR / "ocr_result.xlsx")
     args = ap.parse_args()
 
+    configure_paths(args.output_dir, args.ocr_helper)
     ensure_dirs()
-    pdf_path = Path(args.pdf)
-    if not pdf_path.exists():
-        raise FileNotFoundError(pdf_path)
-    doc = fitz.open(pdf_path)
+    if not args.pdf.exists():
+        raise FileNotFoundError(args.pdf)
+    if not args.ocr_helper.exists():
+        raise FileNotFoundError(f"missing OCR helper: {args.ocr_helper}")
+    doc = fitz.open(str(args.pdf))
     if args.start_page < 1 or args.end_page < args.start_page or args.end_page > len(doc):
         raise ValueError(f"invalid page range: {args.start_page}-{args.end_page} for {len(doc)} pages")
 
@@ -1026,17 +1067,19 @@ def main() -> int:
     rows = split_embedded_major_rows(rows)
     row_stats = {"parsed_rows": len(rows)}
 
-    if not args.no_reference_align:
-        rows, align_stats = align_with_reference(rows, Path(args.reference))
+    if not args.no_reference_align and args.reference is not None:
+        rows, align_stats = align_with_reference(rows, args.reference)
         row_stats.update(align_stats)
     else:
         row_stats.update({"matched": 0, "unmatched": len(rows)})
 
-    out_path = Path(args.output)
+    out_path = args.output
     if args.append_reference:
-        append_to_reference(Path(args.reference), out_path, rows)
+        if args.reference is None:
+            raise ValueError("--append-reference requires --reference")
+        append_to_reference(args.reference, out_path, rows)
     else:
-        copy_reference_style(Path(args.reference), out_path, rows)
+        copy_reference_style(args.reference, out_path, rows)
     write_validation(OUT_DIR / "validation.json", page_summaries, row_stats)
 
     # Also keep combined TSV/JSON for sampling.

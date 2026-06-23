@@ -6,8 +6,10 @@ __pycache__/
 vendor/
 
 # Source files kept outside git by default.
+*.pdf
 填报志愿指南.pdf
 参考.xlsx
+reference*.xlsx
 
 # Heavy or reproducible OCR caches.
 ocr_out/

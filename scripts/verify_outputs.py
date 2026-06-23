@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import argparse
 import sys
 from collections import Counter
 from pathlib import Path
@@ -58,8 +59,16 @@ def load_xlsx_rows(path: Path) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    json_rows = load_json_rows(ROWS_JSON)
-    xlsx_rows = load_xlsx_rows(OUTPUT_XLSX)
+    parser = argparse.ArgumentParser(description="Verify parsed row JSON and xlsx outputs.")
+    parser.add_argument("--rows-json", type=Path, default=ROWS_JSON, help="Parsed row JSON path.")
+    parser.add_argument("--xlsx", type=Path, default=OUTPUT_XLSX, help="Parsed xlsx path.")
+    parser.add_argument("--expected-total-rows", type=int, default=EXPECTED_TOTAL_ROWS)
+    parser.add_argument("--expected-regular-total", type=int, default=EXPECTED_REGULAR_TOTAL)
+    parser.add_argument("--skip-expected", action="store_true", help="Only print summary; do not assert repository default expected values.")
+    args = parser.parse_args()
+
+    json_rows = load_json_rows(args.rows_json)
+    xlsx_rows = load_xlsx_rows(args.xlsx)
 
     json_regular = summarize_regular_school_rows(json_rows)
     xlsx_regular = summarize_regular_school_rows(xlsx_rows)
@@ -73,15 +82,18 @@ def main() -> int:
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
-    if len(json_rows) != EXPECTED_TOTAL_ROWS:
-        raise AssertionError(f"JSON rows mismatch: {len(json_rows)} != {EXPECTED_TOTAL_ROWS}")
-    if len(xlsx_rows) != EXPECTED_TOTAL_ROWS:
-        raise AssertionError(f"XLSX rows mismatch: {len(xlsx_rows)} != {EXPECTED_TOTAL_ROWS}")
+    if args.skip_expected:
+        return 0
+
+    if len(json_rows) != args.expected_total_rows:
+        raise AssertionError(f"JSON rows mismatch: {len(json_rows)} != {args.expected_total_rows}")
+    if len(xlsx_rows) != args.expected_total_rows:
+        raise AssertionError(f"XLSX rows mismatch: {len(xlsx_rows)} != {args.expected_total_rows}")
     if json_regular != EXPECTED_REGULAR_BY_SUBTITLE:
         raise AssertionError("JSON regular batch subtotal mismatch")
     if xlsx_regular != EXPECTED_REGULAR_BY_SUBTITLE:
         raise AssertionError("XLSX regular batch subtotal mismatch")
-    if sum(xlsx_regular.values()) != EXPECTED_REGULAR_TOTAL:
+    if sum(xlsx_regular.values()) != args.expected_regular_total:
         raise AssertionError("regular batch total mismatch")
 
     return 0

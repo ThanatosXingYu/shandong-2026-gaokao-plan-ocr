@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import json
 import re
+import argparse
+import sys
 from copy import copy
 from pathlib import Path
 from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "vendor"))
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
@@ -13,10 +18,9 @@ from openpyxl.utils import get_column_letter
 import ocr_pipeline as op
 
 
-ROOT = Path(__file__).resolve().parents[1]
-REF_PATH = ROOT / "参考.xlsx"
-OCR_ROWS_PATH = ROOT / "ocr_out" / "rows.json"
-OUT_PATH = ROOT / "填报志愿指南_夏季高考_全部解析数据.xlsx"
+DEFAULT_OCR_ROWS_PATH = ROOT / "ocr_out" / "rows.json"
+DEFAULT_OUT_PATH = ROOT / "outputs" / "combined_ocr_reference.xlsx"
+DEFAULT_SUMMARY_PATH = ROOT / "ocr_out" / "final_build_summary.json"
 
 
 def as_text(value: Any) -> str:
@@ -76,8 +80,8 @@ def copy_cell_style(src, dst) -> None:
     dst.number_format = src.number_format
 
 
-def load_reference_rows() -> list[dict[str, Any]]:
-    wb = load_workbook(REF_PATH, read_only=True, data_only=True)
+def load_reference_rows(ref_path: Path) -> list[dict[str, Any]]:
+    wb = load_workbook(ref_path, read_only=True, data_only=True)
     ws = wb[wb.sheetnames[0]]
     headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
     rows: list[dict[str, Any]] = []
@@ -91,8 +95,8 @@ def load_reference_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def load_ocr_rows() -> list[dict[str, Any]]:
-    raw_rows = json.loads(OCR_ROWS_PATH.read_text(encoding="utf-8"))
+def load_ocr_rows(ocr_rows_path: Path) -> list[dict[str, Any]]:
+    raw_rows = json.loads(ocr_rows_path.read_text(encoding="utf-8"))
     rows: list[dict[str, Any]] = []
     for raw in raw_rows:
         row = clean_row(raw)
@@ -119,8 +123,8 @@ def renumber_links(rows: list[dict[str, Any]]) -> None:
         op.set_calibration(row)
 
 
-def write_workbook(rows: list[dict[str, Any]]) -> None:
-    ref_wb = load_workbook(REF_PATH)
+def write_workbook(rows: list[dict[str, Any]], ref_path: Path, out_path: Path) -> None:
+    ref_wb = load_workbook(ref_path)
     ref_ws = ref_wb[ref_wb.sheetnames[0]]
     wb = Workbook()
     ws = wb.active
@@ -141,25 +145,42 @@ def write_workbook(rows: list[dict[str, Any]]) -> None:
             copy_cell_style(ref_ws.cell(style_row, col_idx), cell)
 
     ws.auto_filter.ref = f"A1:{get_column_letter(len(op.COLS))}{ws.max_row}"
-    wb.save(OUT_PATH)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out_path)
 
 
-def main() -> None:
-    ref_rows = load_reference_rows()
-    ocr_rows = load_ocr_rows()
+def display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        return path.name
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Combine reference rows and OCR rows into one workbook. Historical helper, not the final PDF-only pipeline.")
+    parser.add_argument("--reference", type=Path, required=True, help="Reference xlsx used as source rows and style template.")
+    parser.add_argument("--ocr-rows", type=Path, default=DEFAULT_OCR_ROWS_PATH, help="OCR rows JSON path.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUT_PATH, help="Output xlsx path.")
+    parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY_PATH, help="Summary JSON path.")
+    args = parser.parse_args()
+
+    ref_rows = load_reference_rows(args.reference)
+    ocr_rows = load_ocr_rows(args.ocr_rows)
     rows = ref_rows + ocr_rows
     renumber_links(rows)
-    write_workbook(rows)
+    write_workbook(rows, args.reference, args.output)
     summary = {
-        "output": str(OUT_PATH),
+        "output": display_path(args.output),
         "reference_rows_4_444": len(ref_rows),
         "ocr_rows_445_562": len(ocr_rows),
         "total_rows": len(rows),
         "pages": [min(int(r["页索引"]) for r in rows), max(int(r["页索引"]) for r in rows)],
     }
-    (ROOT / "ocr_out" / "final_build_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    args.summary.parent.mkdir(parents=True, exist_ok=True)
+    args.summary.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

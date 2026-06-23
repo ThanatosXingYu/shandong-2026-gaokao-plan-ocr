@@ -48,6 +48,6 @@ python scripts/verify_outputs.py
 
 ## 历史人工/聚合复核记录
 
-- `参考.xlsx` 只作为验证手段，未作为最终数据来源。
+- 参考 xlsx 只作为验证手段，未作为最终数据来源。
 - 参考表聚合验证记录：`final aggregate diff count 0 sum ref-cur 0`。
 - 抽查 16 个 PDF/OCR 裁剪样本，记录为一致。
